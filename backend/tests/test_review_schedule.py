@@ -2,6 +2,7 @@ import asyncio
 import os
 import random
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -14,7 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from app.database import Base, get_db
 from app.models import ReviewLog, Sentence, Word
 from app.review_schedule import (
-    review_counts_today, sample_scheduled_items, scheduled_review_pool, today_review_stats,
+    review_counts_today, sample_scheduled_items, scheduled_review_pool, scheduled_weight, today_review_stats,
 )
 from app.routers import meta, reviews
 from app.time_utils import local_day_utc_bounds
@@ -25,6 +26,7 @@ class Item:
     id: int
     mastery: str = "unknown"
     last_reviewed_at: datetime | None = None
+    review_count: int = 0
 
 
 NOW = datetime(2026, 9, 23, 12, tzinfo=timezone.utc)
@@ -70,24 +72,44 @@ def test_first_coverage_layer_is_not_padded_by_repeat_items():
     assert exhausted.round_kind is None
 
 
-def test_new_modes_shuffle_without_replacement_and_order_old_day_tiers():
-    items = [Item(i, last_reviewed_at=NOW - timedelta(days=days)) for i, days in enumerate([9.1, 12.1, 9.8, 12.8, 8.9])]
+@pytest.mark.parametrize("mode,days", [("recent", 1), ("older", 10)])
+def test_weighted_rounds_are_unique_and_respect_limits(mode, days):
+    items = [Item(i, last_reviewed_at=NOW - timedelta(days=days)) for i in range(5)]
+    pool = scheduled_review_pool(items, mode, {}, now=NOW)
+    for limit, all_items, expected in [(2, False, 2), (30, False, 5), (2, True, 5)]:
+        result = sample_scheduled_items(pool, mode, limit, all_items=all_items, now=NOW)
+        assert len(result) == len(set(ids(result))) == expected
+    assert ids(pool.items) == list(range(5))
+
+
+def test_older_draws_mix_intervals_and_favor_longer_gaps_and_lower_mastery():
+    items = [
+        Item(1, "known", NOW - timedelta(days=7), 3),
+        Item(2, "known", NOW - timedelta(days=28), 3),
+        Item(3, "fuzzy", NOW - timedelta(days=28), 3),
+        Item(4, "unknown", NOW - timedelta(days=28), 3),
+    ]
     pool = scheduled_review_pool(items, "older", {}, now=NOW)
-    orders = set()
-    for seed in range(8):
-        result = sample_scheduled_items(pool, "older", 30, now=NOW, rng=random.Random(seed))
-        assert len(result) == len(set(ids(result))) == 5
-        assert set(ids(result[:2])) == {1, 3}
-        assert set(ids(result[2:4])) == {0, 2}
-        assert result[-1].id == 4
-        orders.add(tuple(ids(result)))
-    assert len(orders) > 1
-    recent_pool = scheduled_review_pool([Item(i) for i in range(5)], "recent", {}, now=NOW)
-    result = sample_scheduled_items(recent_pool, "recent", 30, now=NOW, rng=random.Random(1))
-    assert len(result) == len(set(ids(result))) == 5
-    assert ids(result) != list(range(5))
-    assert len(sample_scheduled_items(recent_pool, "recent", 2, now=NOW)) == 2
-    assert len(sample_scheduled_items(recent_pool, "recent", 2, all_items=True, now=NOW)) == 5
+    rng = random.Random(42)
+    first = Counter(sample_scheduled_items(pool, "older", 1, now=NOW, rng=rng)[0].id for _ in range(4000))
+    assert 0 < first[1] < first[2] < first[3] < first[4]
+
+
+def test_recent_gives_new_and_difficult_items_a_chance_without_forcing_repeats():
+    fresh = Item(1)
+    difficult = Item(2, "unknown", NOW - timedelta(days=1), 20)
+    fuzzy = Item(3, "fuzzy", NOW - timedelta(days=1), 1)
+    just_seen = Item(4, "unknown", NOW, 1)
+    rested = Item(5, "unknown", NOW - timedelta(hours=4), 1)
+    weights = [scheduled_weight(item, "recent", NOW) for item in (fresh, rested, difficult, fuzzy)]
+    assert weights[0] > weights[1] > weights[2] > weights[3] > 0
+    pool = scheduled_review_pool([just_seen, rested], "recent", {4: 1, 5: 1}, now=NOW)
+    rng = random.Random(7)
+    rested_first = sum(
+        sample_scheduled_items(pool, "recent", 1, now=NOW, rng=rng)[0] == rested
+        for _ in range(1000)
+    )
+    assert 600 < rested_first < 740
 
 
 def test_empty_reasons_and_older_daily_exclusion():

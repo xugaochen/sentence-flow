@@ -2,12 +2,15 @@ import random
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from heapq import nsmallest
+from math import sqrt
 from typing import Literal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from .models import ReviewLog, Sentence, Tag, Word
+from .services import MASTERY_WEIGHTS
 from .time_utils import as_utc, local_day_utc_bounds
 
 
@@ -131,6 +134,23 @@ def scheduled_review_pool(
     raise ValueError(f"Unknown scheduled review mode: {mode}")
 
 
+def scheduled_weight(item, mode: ScheduleMode, now: datetime) -> float:
+    """Weight an eligible item within the current daily coverage layer."""
+    mastery = MASTERY_WEIGHTS[item.mastery]
+    # A small bonus for less practice, without burying frequently missed items.
+    exposure = 1 + 0.5 / sqrt(1 + item.review_count)
+    spacing = 1.0
+    if item.last_reviewed_at is not None:
+        elapsed = max(timedelta(0), now - as_utc(item.last_reviewed_at))
+        if mode == "older":
+            # The pool starts at seven days. Four times the gap doubles the weight.
+            spacing = sqrt(elapsed / timedelta(days=7))
+        else:
+            # Let an immediately repeated item recover full weight over four hours.
+            spacing = 0.5 + 0.5 * min(1.0, elapsed / timedelta(hours=4))
+    return mastery * exposure * spacing
+
+
 def sample_scheduled_items(
     pool: ReviewPool,
     mode: ScheduleMode,
@@ -140,10 +160,11 @@ def sample_scheduled_items(
     now: datetime | None = None,
     rng=random,
 ) -> list:
-    items = list(pool.items)
-    rng.shuffle(items)
-    if mode == "older":
-        current = as_utc(now or datetime.now(timezone.utc))
-        # A stable sort preserves the random order within each elapsed-day tier.
-        items.sort(key=lambda item: (current - as_utc(item.last_reviewed_at)).days, reverse=True)
-    return items if all_items else items[:limit]
+    current = as_utc(now or datetime.now(timezone.utc))
+    wanted = len(pool.items) if all_items else limit
+    # Independent exponential waiting times give weighted sampling without
+    # replacement. Each item needs only one weight calculation, even for "all".
+    return nsmallest(
+        wanted, pool.items,
+        key=lambda item: rng.expovariate(scheduled_weight(item, mode, current)),
+    )

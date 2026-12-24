@@ -16,8 +16,8 @@ import { reviewPromptLanguage, reviewPromptText } from '../utils/reviewPrompt'
 import { normalizePromptDisplay, readPromptDisplay, savePromptDisplay } from '../utils/promptDisplay'
 
 const REVIEW_MODES = [
-  { value: 'recent', label: '近期巩固', englishLabel: 'Recent Practice', description: '练习最近 7 天还不熟悉的内容，以及从未复习且尚未掌握的内容。先覆盖今天没练过的题，再安排第二遍。' },
-  { value: 'older', label: '久未复习', englishLabel: 'Not Reviewed Recently', description: '回顾至少 7 天没复习的内容。间隔越久越优先，同一天数内随机；今天已经练过的题先休息。' },
+  { value: 'recent', label: '近期巩固', englishLabel: 'Recent Practice', description: '练习新题和最近 7 天内练过的未掌握题。“不会”和练习次数少的题更容易抽到，刚练过的题会暂时降低概率。' },
+  { value: 'older', label: '久未复习', englishLabel: 'Not Reviewed Recently', description: '从至少 7 天没练的题中随机抽取。间隔越久、越不熟悉、练习次数越少，越容易抽到。' },
 ]
 const EMPTY_REASONS = {
   no_items: ['没有符合条件的内容', '可以更换语言或词性，或先去收录一些内容。'],
@@ -349,7 +349,7 @@ function Setup({ isSentence, settings, setSettings, start, error, overview, over
       {overview?.missing_english_count > 0 && <p className="review-mode-note" role="status">{workbench ? `${overview.missing_english_count} sentences have no English translation and are excluded. Add translations in the sentence editor or choose Chinese prompts.` : `${overview.missing_english_count} 条句子尚无英文翻译，已从英文提示模式中排除。可在句子编辑页补充，或改用中文提示。`}</p>}
       {!isSentence && <label><span>{workbench ? 'Part of Speech' : '词性'}</span><select value={settings.part_of_speech} onChange={(e) => setSettings({ ...settings, part_of_speech: e.target.value })}><option value="">{workbench ? 'All types' : '全部词性'}</option>{PARTS_OF_SPEECH.map((part) => <option key={part} value={part}>{workbench ? PARTS_OF_SPEECH_EN[part] : part}</option>)}</select></label>}
       <fieldset><legend>{workbench ? 'Review Mode' : '复习方式'}</legend><div className="review-mode-grid">{REVIEW_MODES.map((mode) => <button type="button" aria-pressed={settings.mode === mode.value} className={settings.mode === mode.value ? 'active' : ''} key={mode.value} onClick={() => setSettings({ ...settings, mode: mode.value })}><b>{workbench ? mode.englishLabel : mode.label}</b><small>{overviewLoading || !overview ? overviewError ? (workbench ? 'unavailable' : '暂时无法统计') : (workbench ? 'loading…' : '正在统计…') : workbench ? `${overview[mode.value].available_count} available` : `本轮可练 ${overview[mode.value].available_count} 题`}</small></button>)}</div></fieldset>
-      <p className="review-mode-note">{workbench ? settings.mode === 'recent' ? 'Practice items you have not mastered: reviewed within 7 days or never reviewed. Items not practiced today come first.' : 'Review items last practiced at least 7 days ago, longest breaks first. Items completed today rest.' : selectedMode.description}</p>
+      <p className="review-mode-note">{workbench ? settings.mode === 'recent' ? 'Review new items and those you struggled with in the last 7 days. Items you haven’t practiced today come first. Harder items and those with fewer reviews are more likely to appear.' : 'Draw from all items last reviewed at least 7 days ago. Longer gaps, lower mastery and fewer reviews increase the odds.' : selectedMode.description}</p>
       <TodayCoverage today={overview?.today} loading={overviewLoading} filtered />
       <OverviewError message={overviewError} retry={retry} />
       <fieldset><legend>{workbench ? 'Questions per Round' : '本轮数量'}</legend><div className="choice-row">{[['10', '10'], ['20', '20'], ['30', '30'], ['all', workbench ? 'All available' : '本轮全部']].map(([value, label]) => <button type="button" className={settings.limit === value ? 'active' : ''} key={value} onClick={() => setSettings({ ...settings, limit: value })}>{label}</button>)}</div></fieldset>
